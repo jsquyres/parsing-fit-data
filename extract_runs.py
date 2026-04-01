@@ -62,11 +62,11 @@ def read_fit_records(fit_paths):
             if fid_list:
                 file_id = fid_list[0]
 
-        # Collect device info raw bytes from binary parse
-        with open(path, 'rb') as f:
-            raw_data = f.read()
-        fit = parse_fit_file(raw_data)
+        # Collect device info raw bytes from first file only
         if not device_infos_raw:
+            with open(path, 'rb') as f:
+                raw_data = f.read()
+            fit = parse_fit_file(raw_data)
             for rec in fit.records:
                 if rec.global_mesg_num == MESG_DEVICE_INFO:
                     device_infos_raw.append(
@@ -464,8 +464,10 @@ def slice_sensor_data(sensor_json_path, runs_time_windows, base_name,
                 writer = csv.writer(f)
                 # Convert times to seconds from run start
                 t0 = susp_time_slice[0] if susp_time_slice else 0
-                for i, val in enumerate(values):
-                    t = (susp_time_slice[i] - t0) / 1000.0 if i < len(susp_time_slice) else 0
+                n = min(len(values), len(susp_time_slice))
+                for i in range(n):
+                    t = (susp_time_slice[i] - t0) / 1000.0
+                    val = values[i]
                     writer.writerow([f"{t:.6f}", f"{val:.6f}" if isinstance(val, float) else str(val)])
 
         print(f"  Sensor data: {json_path}")

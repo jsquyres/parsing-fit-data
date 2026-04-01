@@ -205,7 +205,7 @@ class DataRecord:
             return struct.unpack(f'{bo}Q', raw)[0]
         elif base == 14:  # sint64
             return struct.unpack(f'{bo}q', raw)[0]
-        return raw
+        raise ValueError(f"Unsupported base type: {base} (0x{fdef.base_type:02X})")
 
     def _pack_value(self, value, fdef):
         """Pack a value according to the field definition."""
@@ -231,7 +231,7 @@ class DataRecord:
             return struct.pack(f'{bo}Q', int(value))
         elif base == 14:  # sint64
             return struct.pack(f'{bo}q', int(value))
-        return bytes([int(value) & 0xFF])
+        raise ValueError(f"Unsupported base type: {base} (0x{fdef.base_type:02X})")
 
     def has_field(self, field_def_num):
         """Check if this record has a field with the given definition number."""
@@ -711,8 +711,8 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         (2, 4, BT_UINT32),     # start_time
         (0, 1, BT_ENUM),       # event (lap)
         (1, 1, BT_ENUM),       # event_type (stop)
-        (7, 4, BT_UINT32),     # total_elapsed_time (ms * 1000)
-        (8, 4, BT_UINT32),     # total_timer_time (ms * 1000)
+        (7, 4, BT_UINT32),     # total_elapsed_time (s * 1000)
+        (8, 4, BT_UINT32),     # total_timer_time (s * 1000)
         (9, 4, BT_UINT32),     # total_distance (m * 100)
         (3, 4, BT_SINT32),     # start_position_lat
         (4, 4, BT_SINT32),     # start_position_long
