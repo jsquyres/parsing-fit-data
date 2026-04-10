@@ -3,8 +3,8 @@
 > **Status**: draft
 > **Depends on**: none
 > **Domain**: infrastructure
-> **Keywords**: garmin, fit, downhill, mountain-bike, run-detection, elevation, speed, goodnight, suspension, telemetry
-> **Provides**: run-detection, fit-activity-encoding, sensor-data-slicing, multi-file-merge, summary-statistics
+> **Keywords**: garmin, fit, downhill, mountain-bike, run-detection, elevation, speed, goodnight, suspension, telemetry, calories, training-effect, grit, flow, jump-events, respiration, field-preservation
+> **Provides**: run-detection, fit-activity-encoding, sensor-data-slicing, multi-file-merge, summary-statistics, extended-field-preservation, jump-event-slicing
 > **Implemented**: extract_runs.py, fit_binary.py
 >
 > Detect and extract individual downhill runs from lift-served mountain bike sessions, producing standalone FIT activity files and sliced Goodnight suspension telemetry.
@@ -33,6 +33,8 @@ Optionally, the script correlates Goodnight suspension telemetry data (fork/shoc
 - **Dyno_Channel**: A single suspension sensor data stream (fork, shock, rear axle, or front axle) stored as a time-value CSV.
 - **Gap_Tolerance**: The maximum duration in seconds that a non-descending interval may last within a run before the run is split into two separate segments.
 - **Elevation_Drop**: The difference between the maximum and minimum elevation within a candidate run segment, in meters.
+- **Jump_Message**: A FIT data message recorded by Garmin devices when an airborne event (jump) is detected during mountain biking, containing timestamp, position, speed, hang time, height, and a performance score.
+- **Moving_Time**: The sum of inter-record time intervals where the rider's speed is greater than zero, excluding stationary pauses and lift stops.
 
 ## Requirements
 
@@ -154,6 +156,92 @@ Optionally, the script correlates Goodnight suspension telemetry data (fork/shoc
 4. THE script SHALL print per-run details: time range, duration, elevation range, elevation drop, max speed, record count, output path.
 5. WHEN `--sensor-json` is provided, THE script SHALL print the sensor output paths.
 
+### Requirement 10: Extended Record Fields
+
+**User Story:** As a user, I want each extracted run's record messages to include all available per-point sensor data (grit, flow, respiration, proprietary fields), so that downstream analysis tools have access to the full telemetry.
+
+#### Acceptance Criteria
+
+1. THE Record Messages SHALL additionally contain `grit` (float), `flow` (float), and `enhanced_respiration_rate` (float) when present in the source records, extending the field list in Requirement 4.5.
+2. THE Record Messages SHALL additionally contain unknown/proprietary fields (field IDs 61 and 66) as raw value passthrough when present in the source records.
+3. WHEN a field is not present in a given source record, THE output record SHALL use the FIT invalid sentinel value for that field's data type (e.g., 0xFFFFFFFF for uint32, 0x7FFFFFFF for sint32, 0xFF for uint8, NaN for float32).
+
+### Requirement 11: Extended Summary Statistics
+
+**User Story:** As a user, I want lap and session messages to include all available metrics (temperature, respiration, grit, flow, calories, training effect), so that extracted runs display comprehensive data in Garmin Connect and Strava.
+
+#### Acceptance Criteria
+
+##### Recomputable Fields
+
+1. THE Lap and Session messages SHALL include `avg_temperature`, `max_temperature`, and `min_temperature`, computed from per-record `temperature` values (excluding 0x7F invalid markers).
+2. THE Lap and Session messages SHALL include `enhanced_avg_speed` and `enhanced_max_speed`, computed from per-record `enhanced_speed` values.
+3. THE Lap and Session messages SHALL include `total_grit`, computed as the sum of per-record `grit` values (excluding NaN/invalid markers).
+4. THE Lap and Session messages SHALL include `avg_flow`, computed as the mean of per-record `flow` values where `flow > 0`.
+5. THE Lap and Session messages SHALL include `avg_vam` (Vertical Ascent in Meters per hour), computed as `(total_ascent / total_elapsed_time_in_seconds) * 3600`.
+6. THE Lap and Session messages SHALL include `enhanced_avg_respiration_rate` and `enhanced_max_respiration_rate`, computed from per-record `enhanced_respiration_rate` values (excluding invalid markers).
+7. THE Session message SHALL additionally include `enhanced_min_respiration_rate`, computed as the minimum of per-record `enhanced_respiration_rate` values (excluding invalid markers).
+8. THE Lap and Session messages SHALL include `end_position_lat` and `end_position_long`, set to the last valid position values in the run's records (excluding 0x7FFFFFFF invalid markers).
+9. THE Lap message SHALL include a bounding box (`nec_lat`, `nec_long`, `swc_lat`, `swc_long`) computed from the min/max of valid position values within the run, using the same logic as the Session bounding box in Requirement 5.6.
+
+##### Proportional Fields
+
+10. THE Lap and Session messages SHALL include `total_calories`, computed as `original_total_calories * (run_moving_time / total_session_moving_time)`, rounded to the nearest integer. This supersedes the `total_calories=0` value specified in Requirement 4.7.
+11. THE Session message SHALL include `metabolic_calories`, computed as `original_metabolic_calories * (run_moving_time / total_session_moving_time)`, rounded to the nearest integer.
+12. Moving_Time for a run SHALL be defined as the sum of inter-record time intervals where the rider's `enhanced_speed > 0` within that run's record range.
+13. Total session Moving_Time SHALL be computed from all merged records across all input files using the same `enhanced_speed > 0` criterion.
+14. WHEN multiple input files each contain session messages, THE script SHALL sum `total_calories` and `metabolic_calories` across all original sessions before applying proportional allocation.
+15. WHEN total session Moving_Time is zero, THE script SHALL set per-run `total_calories` and `metabolic_calories` to zero.
+
+##### Copied-As-Is Fields
+
+16. THE Session message SHALL include `total_training_effect`, copied from the original session value (or the first session if multiple input files).
+17. THE Session message SHALL include `total_anaerobic_training_effect`, copied from the original session value.
+18. THE Session message SHALL include `training_load_peak`, copied from the original session value.
+19. THE Session message SHALL include `sport_profile_name`, copied from the original session value.
+
+#### Per-Field Allocation Strategy
+
+| Field | Message(s) | Strategy | Computation |
+|-------|-----------|----------|-------------|
+| `grit` | Record | Passthrough | Per-point value from source |
+| `flow` | Record | Passthrough | Per-point value from source |
+| `enhanced_respiration_rate` | Record | Passthrough | Per-point value from source |
+| Fields 61, 66 | Record | Raw passthrough | Per-point value from source |
+| `avg_temperature` | Lap, Session | Recompute | mean(record.temperature) |
+| `max_temperature` | Lap, Session | Recompute | max(record.temperature) |
+| `min_temperature` | Lap, Session | Recompute | min(record.temperature) |
+| `enhanced_avg_speed` | Lap, Session | Recompute | mean(record.enhanced_speed) |
+| `enhanced_max_speed` | Lap, Session | Recompute | max(record.enhanced_speed) |
+| `total_grit` | Lap, Session | Recompute | sum(record.grit) |
+| `avg_flow` | Lap, Session | Recompute | mean(record.flow) where flow > 0 |
+| `avg_vam` | Lap, Session | Recompute | (total_ascent / elapsed_s) × 3600 |
+| `enhanced_avg_respiration_rate` | Lap, Session | Recompute | mean(record.enhanced_respiration_rate) |
+| `enhanced_max_respiration_rate` | Lap, Session | Recompute | max(record.enhanced_respiration_rate) |
+| `enhanced_min_respiration_rate` | Session | Recompute | min(record.enhanced_respiration_rate) |
+| `end_position_lat/long` | Lap, Session | Recompute | Last valid position in run |
+| Lap bounding box | Lap | Recompute | min/max of valid positions |
+| `jump_count` | Lap, Session | Recompute | Count of Jump_Messages in run (see Req 12) |
+| `total_calories` | Lap, Session | Proportional | original × (run_moving_time / session_moving_time) |
+| `metabolic_calories` | Session | Proportional | original × (run_moving_time / session_moving_time) |
+| `total_training_effect` | Session | Copy as-is | Original session value |
+| `total_anaerobic_training_effect` | Session | Copy as-is | Original session value |
+| `training_load_peak` | Session | Copy as-is | Original session value |
+| `sport_profile_name` | Session | Copy as-is | Original session value |
+
+### Requirement 12: Jump Event Preservation
+
+**User Story:** As a user, I want each extracted run to include the jump events that occurred during that descent, so that I can analyze jump performance per run.
+
+#### Acceptance Criteria
+
+1. THE script SHALL extract all Jump_Messages from the original FIT files, capturing: timestamp, position_lat, position_long, distance, enhanced_speed, speed, hang_time, height, and score.
+2. THE script SHALL assign each Jump_Message to a run whose time range (after start/end extension per Requirements 3.6-3.7) contains the jump's timestamp.
+3. THE output FIT file SHALL include Jump_Messages for the run, placed after the Record Messages and before the Event (timer stop) message, extending the message order defined in Requirement 4.2.
+4. THE Lap and Session `jump_count` field SHALL equal the actual number of Jump_Messages included in the run's output file.
+5. Jump_Messages whose timestamps do not fall within any detected run's time range SHALL be discarded.
+6. WHEN `--verbose` is set, THE script SHALL print the jump count per run.
+
 ## Diagrams
 
 ### Component Diagram
@@ -223,6 +311,11 @@ stateDiagram-v2
 - Sensor slicing must use binary search (not linear scan) on sorted timestamp arrays for efficiency.
 - CSV iteration must truncate to the shorter of values and time arrays.
 - No external dependencies beyond `garmin-fit-sdk` and Python standard library.
+- Must use FIT invalid sentinel values for fields not present in source records (0xFFFFFFFF for uint32, 0x7FFFFFFF for sint32, 0xFF for uint8, 0xFFFF for uint16, 0x7FFF for sint16, NaN for float32).
+- Proportional calorie allocation must use Moving_Time (enhanced_speed > 0) as the allocation basis, not total elapsed time.
+- Jump_Messages must be sliced by the run's extended time range (after boundary extension per Requirements 3.6-3.7).
+- Per-run calorie values must be rounded to the nearest integer after proportional allocation.
+- The sum of per-run `total_calories` may be less than or equal to the original session total; the difference represents calorie expenditure during activity outside detected runs (e.g., lift rides, transitions).
 
 ## Correctness Properties
 
@@ -261,15 +354,40 @@ stateDiagram-v2
 *For any* detected run, the duration (last timestamp - first timestamp of the core descending segment) shall be >= `min_run_duration`.
 **Validates: Requirements 3.5**
 
+### Property 8: Grit/Flow Record-Summary Consistency
+
+*For any* output FIT file, the Session's `total_grit` shall equal the sum of all Record_Messages' `grit` values (excluding NaN/invalid), and the Session's `avg_flow` shall equal the mean of all Record_Messages' non-zero `flow` values.
+**Validates: Requirements 10.1, 11.3-11.4**
+
+### Property 9: Jump Count Consistency
+
+*For any* output FIT file, the Session's and Lap's `jump_count` shall each equal the number of Jump_Messages included in the file.
+**Validates: Requirements 12.3-12.4**
+
+### Property 10: Calorie Conservation
+
+*For all* output FIT files from a single session, the sum of `total_calories` values shall be less than or equal to the original session's `total_calories`, with the difference attributable to activity outside detected runs. Per-run values shall be within ±1 of the exact proportional calculation (integer rounding tolerance).
+**Validates: Requirements 11.10-11.15**
+
+### Property 11: Temperature Bound Consistency
+
+*For any* output FIT file, `min_temperature` shall be <= `avg_temperature` shall be <= `max_temperature`, and all three values shall fall within the range of per-record `temperature` values in the run.
+**Validates: Requirements 11.1**
+
 ## Out of Scope
 
 - Real-time or streaming run detection (only operates on completed recordings)
 - Trail identification or matching (runs may be on different trails)
 - Modifying timestamps in output files (timestamps are preserved from original)
-- Re-encoding proprietary Garmin fields beyond device info (e.g., jump detection, grit/flow)
+- Re-encoding proprietary Garmin fields beyond device info and the fields explicitly listed in Requirements 10-12
 - Correlating runs across different sessions or days
 - Uploading output files to Garmin Connect or Strava (user does this manually)
 - Power meter, cadence, or other sensor data beyond what is in the FIT record messages
 - Goodnight sensor calibration or unit conversion
 - GUI or interactive mode
 - Automatic threshold tuning based on ride characteristics
+- Recomputing training effect or training load from physiological models (these are copied as-is from the original session)
+- Preserving unknown/proprietary FIT message types (e.g., messages 104, 140, 141, 147, 288, 324-327, 79; only known message types are written)
+- Preserving unknown/proprietary session-level and lap-level fields (only record-level unknown fields 61, 66 are passed through)
+- Recomputing heart rate time-in-zone distribution per run (the `time_in_zone_mesgs` message type is not written)
+- Copying device settings, user profile, training settings, or zones target messages to output files
