@@ -8,7 +8,7 @@
 
 ## Phase 1: FIT Binary Encoder Extensions
 
-- [ ] **1.1** Add float32 and new field support to record definition in `fit_binary.py`
+- [x] **1.1** Add float32 and new field support to record definition in `fit_binary.py`
   - Extend the `record_def` list inside `encode_activity_file()` (currently at line ~665) to include 5 new fields:
     - `(114, 4, BT_FLOAT32)` — `grit` (float32, FIT field 114)
     - `(115, 4, BT_FLOAT32)` — `flow` (float32, FIT field 115)
@@ -18,7 +18,7 @@
   - In the record write loop (line ~677), pack each new field using the record dict values. Use `pack_float32()` for grit/flow (NaN = `float('nan')` as invalid sentinel), `pack_uint16()` for fields 108/61/66 (0xFFFF as invalid sentinel).
   - _Spec: Requirement 10.1-10.3_
 
-- [ ] **1.2** Add extended fields to lap definition in `fit_binary.py`
+- [x] **1.2** Add extended fields to lap definition in `fit_binary.py`
   - Extend the `lap_def` list inside `encode_activity_file()` (currently at line ~709) to include these new field definitions after the existing fields:
     - `(11, 2, BT_UINT16)` — `total_calories`
     - `(20, 2, BT_UINT16)` — `avg_temperature` (sint8 value in uint16 container per FIT convention, but store as uint16 with scale 1)
@@ -39,7 +39,7 @@
   - **IMPORTANT**: Before implementing, decode the actual FIT file to verify exact field numbers for each field in the lap message context. The field numbers listed above are estimates — cross-reference with the Garmin FIT SDK profile (`Profile.xlsx` or the SDK Python source). Use `mcp__context7__resolve-library-id` and `mcp__context7__query-docs` to look up the `garmin-fit-sdk` profile.
   - _Spec: Requirements 11.1-11.9_
 
-- [ ] **1.3** Add extended fields to session definition in `fit_binary.py`
+- [x] **1.3** Add extended fields to session definition in `fit_binary.py`
   - Extend the `session_def` list inside `encode_activity_file()` (currently at line ~756) to include all fields from task 1.2 (session has the same summary fields as lap), plus these session-only fields:
     - `enhanced_min_respiration_rate` (uint16, scale 100)
     - `metabolic_calories` (uint16, field number TBD — verify against FIT profile)
@@ -54,7 +54,7 @@
   - _Depends: 1.2_
   - _Spec: Requirements 11.1-11.9, 11.16-11.19_
 
-- [ ] **1.4** Add jump message encoding support to `fit_binary.py`
+- [x] **1.4** Add jump message encoding support to `fit_binary.py`
   - Add a new constant: `MESG_JUMP = 285` (verify against FIT SDK profile — jump messages may use a different global message number; the SDK decodes them as `jump_mesgs`).
   - Define `jump_def` field list for the jump message definition. Fields to include (verify field numbers against FIT SDK profile):
     - `(253, 4, BT_UINT32)` — timestamp
@@ -69,7 +69,7 @@
   - Do NOT add jump encoding to `encode_activity_file()` yet — that happens in task 2.5.
   - _Spec: Requirement 12.1, 12.3_
 
-- [ ] **1.5** Tests for FIT binary encoder extensions
+- [x] **1.5** Tests for FIT binary encoder extensions
   - Test that a record definition with the new fields (grit, flow, enhanced_respiration_rate, fields 61, 66) produces valid bytes with correct sizes.
   - Test that NaN float32 values are written correctly as IEEE 754 NaN bytes (`0x7FC00000` little-endian = `\x00\x00\xc0\x7f`).
   - Test that the extended lap definition includes all new fields and the total byte count matches expectations.
@@ -83,26 +83,26 @@
 
 ## Phase 2: Data Extraction and Statistics Computation
 
-- [ ] **2.1** Extract jump messages during FIT file reading in `extract_runs.py`
+- [x] **2.1** Extract jump messages during FIT file reading in `extract_runs.py`
   - In `read_fit_records()` (line ~32), in addition to extracting `record_mesgs`, also extract `jump_mesgs` from each decoded file's `messages` dict.
   - Merge jump messages across all input files into a single list sorted by `timestamp`.
   - Each jump dict should contain: `timestamp`, `position_lat`, `position_long`, `distance`, `enhanced_speed`, `speed`, `hang_time`, `height`, `score`.
   - Return the jump list as a fourth element from `read_fit_records()`.
   - _Spec: Requirement 12.1_
 
-- [ ] **2.2** Extract original session-level fields during FIT file reading in `extract_runs.py`
+- [x] **2.2** Extract original session-level fields during FIT file reading in `extract_runs.py`
   - In `read_fit_records()`, also extract `session_mesgs` from each decoded file's `messages` dict.
   - Aggregate across all input files: sum `total_calories` and `metabolic_calories` across sessions. For `total_training_effect`, `total_anaerobic_training_effect`, `training_load_peak`, and `sport_profile_name`, take the value from the first session.
   - Return the aggregated session metadata as a fifth element from `read_fit_records()` — a dict with keys: `total_calories`, `metabolic_calories`, `total_training_effect`, `total_anaerobic_training_effect`, `training_load_peak`, `sport_profile_name`.
   - _Spec: Requirements 11.10-11.11, 11.14, 11.16-11.19_
 
-- [ ] **2.3** Compute total session moving time in `extract_runs.py`
+- [x] **2.3** Compute total session moving time in `extract_runs.py`
   - After merging all records in `main()`, compute `total_session_moving_time`: iterate all merged records, summing `(timestamps[i] - timestamps[i-1])` for each pair where `enhanced_speed > 0` (or `speed > 0` as fallback).
   - Store this value for use in proportional calorie allocation.
   - Handle edge case: if total session moving time is 0, calorie allocation defaults to 0 per run.
   - _Spec: Requirements 11.13, 11.15_
 
-- [ ] **2.4** Extend `compute_summary_stats()` with new recomputable fields
+- [x] **2.4** Extend `compute_summary_stats()` with new recomputable fields
   - In `compute_summary_stats()` (line ~221), add computation of these fields and include them in the returned dict:
   - **Temperature stats**: From per-record `temperature` values, excluding `0x7F` (127, the sint8 invalid marker): compute `avg_temperature` (mean, rounded to int), `max_temperature` (max), `min_temperature` (min). If no valid values, use `0x7F` for all three.
   - **Enhanced speed stats**: From per-record `enhanced_speed` (raw float m/s): compute `enhanced_avg_speed` (mean, scaled × 1000 for encoding), `enhanced_max_speed` (max, scaled × 1000). These supplement the existing `avg_speed`/`max_speed` uint16 fields.
@@ -113,7 +113,7 @@
   - **Lap bounding box**: The session bounding box (nec_lat/long, swc_lat/long) is already computed (line 281-284). Return the same values for both lap and session — they're identical since each run has exactly one lap.
   - _Spec: Requirements 11.1-11.9_
 
-- [ ] **2.5** Compute per-run moving time and proportional calories
+- [x] **2.5** Compute per-run moving time and proportional calories
   - Add a helper function `compute_moving_time(run_records)` that sums inter-record time intervals where `enhanced_speed > 0` (or `speed > 0` fallback). Returns float seconds.
   - In the main loop where runs are processed, compute `run_moving_time` for each run.
   - Compute proportional calories: `run_calories = round(original_total_calories * (run_moving_time / total_session_moving_time))` and similarly for `metabolic_calories`.
@@ -122,14 +122,14 @@
   - _Depends: 2.2, 2.3_
   - _Spec: Requirements 11.10-11.15_
 
-- [ ] **2.6** Assign jump messages to runs
+- [x] **2.6** Assign jump messages to runs
   - After run detection and boundary extension in `main()`, iterate the merged jump message list. For each jump, use its `timestamp` to find which run's `[start_idx, end_idx]` time range contains it (the run's extended range, i.e., `records[start_idx]['timestamp'] <= jump['timestamp'] <= records[end_idx]['timestamp']`).
   - Build a dict mapping `run_index -> list of jump dicts` for that run.
   - Jumps not falling within any run's range are discarded.
   - _Depends: 2.1_
   - _Spec: Requirements 12.2, 12.5_
 
-- [ ] **2.7** Tests for data extraction and statistics
+- [x] **2.7** Tests for data extraction and statistics
   - Test `compute_summary_stats()` with synthetic records containing known grit, flow, temperature, respiration values:
     - Records with all valid values: verify total_grit = sum, avg_flow = mean of non-zero, avg/max/min temperature correct.
     - Records with some invalid markers (0x7F temperature, NaN grit): verify invalids are excluded.
@@ -145,7 +145,7 @@
 
 ## Phase 3: Integration and Output
 
-- [ ] **3.1** Update `build_run_fit()` to pass extended record fields
+- [x] **3.1** Update `build_run_fit()` to pass extended record fields
   - In `build_run_fit()` (line ~311), update the record dict construction loop to include the new per-record fields:
     - `'grit'`: `r.get('grit', float('nan'))` — pass raw float, NaN if missing
     - `'flow'`: `r.get('flow', float('nan'))` — pass raw float, NaN if missing
@@ -155,7 +155,7 @@
   - _Depends: 1.1_
   - _Spec: Requirement 10.1-10.3_
 
-- [ ] **3.2** Update `build_run_fit()` to pass extended lap and session fields
+- [x] **3.2** Update `build_run_fit()` to pass extended lap and session fields
   - In `build_run_fit()`, add the new stats fields to both `lap_fields` and `session_fields` dicts:
     - From `stats`: `avg_temperature`, `max_temperature`, `min_temperature`, `enhanced_avg_speed`, `enhanced_max_speed`, `total_grit`, `avg_flow`, `avg_vam`, `enhanced_avg_respiration_rate`, `enhanced_max_respiration_rate`, `jump_count`, lap bounding box (`nec_lat`, `nec_long`, `swc_lat`, `swc_long` — these go to both lap and session).
     - From proportional computation: `total_calories` (replace the hardcoded `0` in `session_fields`), `metabolic_calories`.
@@ -164,7 +164,7 @@
   - _Depends: 1.2, 1.3, 2.4, 2.5_
   - _Spec: Requirements 11.1-11.19_
 
-- [ ] **3.3** Update `encode_activity_file()` to accept and write jump messages
+- [x] **3.3** Update `encode_activity_file()` to accept and write jump messages
   - Add an optional `jump_messages` parameter (default `None` or `[]`) to `encode_activity_file()`.
   - After writing all record messages and before writing the timer stop event, write the jump messages:
     1. Write the jump definition message (once, only if there are jumps).
@@ -173,7 +173,7 @@
   - _Depends: 1.4_
   - _Spec: Requirement 12.3_
 
-- [ ] **3.4** Wire jump messages through `build_run_fit()` and `main()`
+- [x] **3.4** Wire jump messages through `build_run_fit()` and `main()`
   - Update `build_run_fit()` to accept a `jump_messages` parameter (list of jump dicts for this run).
   - Pass it through to `encode_activity_file()`.
   - In `main()`, after jump assignment (task 2.6), pass each run's jumps to `build_run_fit()`.
@@ -181,7 +181,7 @@
   - _Depends: 2.6, 3.3_
   - _Spec: Requirements 12.3-12.4_
 
-- [ ] **3.5** Update `main()` to thread all new data through the pipeline
+- [x] **3.5** Update `main()` to thread all new data through the pipeline
   - Update the `read_fit_records()` call to unpack the new return values (jumps, original session metadata).
   - Compute `total_session_moving_time` after reading records.
   - In the per-run loop:
@@ -191,12 +191,12 @@
   - _Depends: 2.1, 2.2, 2.3, 2.5, 2.6, 3.1, 3.2, 3.4_
   - _Spec: Requirements 10-12 (integration)_
 
-- [ ] **3.6** Update verbose output to include jump count per run
+- [x] **3.6** Update verbose output to include jump count per run
   - In the per-run print block in `main()` (line ~584), add a line: `print(f"    Jumps: {jump_count}")` when verbose is enabled (or always, since the current code prints detailed info unconditionally for each run).
   - _Depends: 3.5_
   - _Spec: Requirement 12.6_
 
-- [ ] **3.7** Integration tests: end-to-end with real FIT data
+- [x] **3.7** Integration tests: end-to-end with real FIT data
   - Run `extract_runs.py` against `data/trestle-hard-mapping/Garmin/16875289215_ACTIVITY.fit` with the extended code.
   - Decode each output FIT file with `garmin-fit-sdk` Decoder (`enable_crc_check=True`) — verify no CRC errors (Property 2).
   - Verify output records contain `grit`, `flow`, `enhanced_respiration_rate` fields with non-NaN values where the source had them.
@@ -210,7 +210,7 @@
   - _Depends: 3.5_
   - _Spec: Correctness Properties 2, 8, 9, 10, 11_
 
-- [ ] **3.8** Integration test: multi-file input with calorie aggregation
+- [x] **3.8** Integration test: multi-file input with calorie aggregation
   - Run against `data/trestle-hard-mapping/Garmin/*.fit` (3 files).
   - Verify that `total_calories` and `metabolic_calories` are summed across all original sessions before proportional allocation.
   - Verify per-run calories are proportional to moving time ratio, within ±1 rounding tolerance.
@@ -221,7 +221,7 @@
 
 ## Phase 4: Documentation
 
-- [ ] **4.1** Update README with extended field preservation details
+- [x] **4.1** Update README with extended field preservation details
   - In `README.md`, under the `extract_runs.py` section, add a new subsection (e.g., `#### Data fields in output FIT files`) that documents what data is carried into each per-run FIT file and how.
   - Organize the documentation by allocation strategy, mirroring the spec's Per-Field Allocation Strategy table:
     - **Passthrough (per-record)**: grit, flow, enhanced_respiration_rate, and proprietary fields 61/66 are copied as-is from each source record into the output record. Invalid sentinel values used when a field is missing from a source record.

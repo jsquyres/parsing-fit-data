@@ -72,6 +72,7 @@ MESG_ACTIVITY = 34
 MESG_DEVICE_INFO = 23
 MESG_FILE_CREATOR = 49
 MESG_SPORT = 12
+MESG_JUMP = 285
 
 # Well-known field numbers
 FIELD_TIMESTAMP = 253
@@ -601,7 +602,7 @@ BT_BYTE = 0x0D
 
 def encode_activity_file(file_id_fields, device_info_list, events,
                          records, lap_fields, session_fields,
-                         activity_fields):
+                         activity_fields, jump_messages=None):
     """Encode a complete FIT activity file.
 
     Parameters:
@@ -615,6 +616,9 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         lap_fields: dict with lap summary fields
         session_fields: dict with session summary fields
         activity_fields: dict with activity fields
+        jump_messages: optional list of jump dicts with: timestamp,
+                      position_lat, position_long, distance, enhanced_speed,
+                      speed, hang_time, height, score
 
     Returns: bytes of complete FIT file
     """
@@ -671,6 +675,11 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         (78, 4, BT_UINT32),    # enhanced_altitude (scaled: (value + 500) * 5)
         (3, 1, BT_UINT8),      # heart_rate
         (13, 1, BT_SINT8),     # temperature
+        (114, 4, BT_FLOAT32),  # grit
+        (115, 4, BT_FLOAT32),  # flow
+        (108, 2, BT_UINT16),   # enhanced_respiration_rate (scale: 100)
+        (61, 2, BT_UINT16),    # unknown field 61
+        (66, 2, BT_UINT16),    # unknown field 66
     ]
     enc.write_definition(MESG_RECORD, record_def)
 
@@ -683,6 +692,11 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         ealt = rec.get('enhanced_altitude', 0xFFFFFFFF)
         hr = rec.get('heart_rate', 0xFF)
         temp = rec.get('temperature', 0x7F)
+        grit = rec.get('grit', float('nan'))
+        flow = rec.get('flow', float('nan'))
+        resp = rec.get('enhanced_respiration_rate', 0xFFFF)
+        f61 = rec.get('field_61', 0xFFFF)
+        f66 = rec.get('field_66', 0xFFFF)
 
         enc.write_data_message(MESG_RECORD, [
             pack_uint32(rec['timestamp']),
@@ -693,7 +707,39 @@ def encode_activity_file(file_id_fields, device_info_list, events,
             pack_uint32(ealt),
             pack_uint8(hr),
             pack_sint8(temp),
+            pack_float32(grit),
+            pack_float32(flow),
+            pack_uint16(resp),
+            pack_uint16(f61),
+            pack_uint16(f66),
         ])
+
+    # 4b. Jump messages (between records and stop event)
+    if jump_messages:
+        jump_def = [
+            (253, 4, BT_UINT32),    # timestamp
+            (5, 4, BT_SINT32),      # position_lat
+            (6, 4, BT_SINT32),      # position_long
+            (0, 4, BT_FLOAT32),     # distance
+            (8, 4, BT_UINT32),      # enhanced_speed (scale: 1000)
+            (7, 2, BT_UINT16),      # speed (scale: 1000)
+            (3, 4, BT_FLOAT32),     # hang_time
+            (1, 4, BT_FLOAT32),     # height
+            (4, 4, BT_FLOAT32),     # score
+        ]
+        enc.write_definition(MESG_JUMP, jump_def)
+        for jmp in jump_messages:
+            enc.write_data_message(MESG_JUMP, [
+                pack_uint32(jmp['timestamp']),
+                pack_sint32(jmp.get('position_lat', 0x7FFFFFFF)),
+                pack_sint32(jmp.get('position_long', 0x7FFFFFFF)),
+                pack_float32(jmp.get('distance', float('nan'))),
+                pack_uint32(jmp.get('enhanced_speed', 0xFFFFFFFF)),
+                pack_uint16(jmp.get('speed', 0xFFFF)),
+                pack_float32(jmp.get('hang_time', float('nan'))),
+                pack_float32(jmp.get('height', float('nan'))),
+                pack_float32(jmp.get('score', float('nan'))),
+            ])
 
     # Timer stop event
     if len(events) > 1:
@@ -706,6 +752,8 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         ])
 
     # 5. Lap message
+    # NOTE: LAP field numbers differ from SESSION. These are verified against
+    # the Garmin FIT SDK profile for message type 19 (LAP).
     lap_def = [
         (253, 4, BT_UINT32),   # timestamp
         (2, 4, BT_UINT32),     # start_time
@@ -720,13 +768,29 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         (6, 4, BT_SINT32),     # end_position_long
         (21, 2, BT_UINT16),    # total_ascent
         (22, 2, BT_UINT16),    # total_descent
-        (14, 2, BT_UINT16),    # avg_speed (m/s * 1000)
-        (15, 2, BT_UINT16),    # max_speed (m/s * 1000)
-        (16, 1, BT_UINT8),     # avg_heart_rate
-        (17, 1, BT_UINT8),     # max_heart_rate
+        (13, 2, BT_UINT16),    # avg_speed (m/s * 1000) — LAP field 13
+        (14, 2, BT_UINT16),    # max_speed (m/s * 1000) — LAP field 14
+        (15, 1, BT_UINT8),     # avg_heart_rate — LAP field 15
+        (16, 1, BT_UINT8),     # max_heart_rate — LAP field 16
         (254, 2, BT_UINT16),   # message_index
         (25, 1, BT_ENUM),      # sport
-        (26, 1, BT_ENUM),      # sub_sport
+        (39, 1, BT_ENUM),      # sub_sport — LAP field 39
+        (11, 2, BT_UINT16),    # total_calories
+        (50, 1, BT_SINT8),     # avg_temperature
+        (51, 1, BT_SINT8),     # max_temperature
+        (124, 1, BT_SINT8),    # min_temperature — LAP field 124
+        (149, 4, BT_FLOAT32),  # total_grit — LAP field 149
+        (154, 4, BT_FLOAT32),  # avg_flow — LAP field 154
+        (151, 2, BT_UINT16),   # jump_count — LAP field 151
+        (121, 2, BT_UINT16),   # avg_vam (scale: 1000, m/s) — LAP field 121
+        (41, 4, BT_UINT32),    # enhanced_avg_speed (scale: 1000) — LAP field 41
+        (98, 4, BT_UINT32),    # enhanced_max_speed (scale: 1000) — LAP field 98
+        (136, 2, BT_UINT16),   # enhanced_avg_respiration_rate (scale: 100) — LAP field 136
+        (137, 2, BT_UINT16),   # enhanced_max_respiration_rate (scale: 100) — LAP field 137
+        (27, 4, BT_SINT32),    # nec_lat (lap bounding box)
+        (28, 4, BT_SINT32),    # nec_long
+        (29, 4, BT_SINT32),    # swc_lat
+        (30, 4, BT_SINT32),    # swc_long
     ]
     enc.write_definition(MESG_LAP, lap_def)
     enc.write_data_message(MESG_LAP, [
@@ -750,9 +814,28 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         pack_uint16(lap_fields.get('message_index', 0)),
         pack_enum(lap_fields.get('sport', 2)),            # cycling
         pack_enum(lap_fields.get('sub_sport', 8)),        # mountain
+        pack_uint16(lap_fields.get('total_calories', 0)),
+        pack_sint8(lap_fields.get('avg_temperature', 0x7F)),
+        pack_sint8(lap_fields.get('max_temperature', 0x7F)),
+        pack_sint8(lap_fields.get('min_temperature', 0x7F)),
+        pack_float32(lap_fields.get('total_grit', float('nan'))),
+        pack_float32(lap_fields.get('avg_flow', float('nan'))),
+        pack_uint16(lap_fields.get('jump_count', 0)),
+        pack_uint16(lap_fields.get('avg_vam', 0)),
+        pack_uint32(lap_fields.get('enhanced_avg_speed', 0)),
+        pack_uint32(lap_fields.get('enhanced_max_speed', 0)),
+        pack_uint16(lap_fields.get('enhanced_avg_respiration_rate', 0xFFFF)),
+        pack_uint16(lap_fields.get('enhanced_max_respiration_rate', 0xFFFF)),
+        pack_sint32(lap_fields.get('nec_lat', 0x7FFFFFFF)),
+        pack_sint32(lap_fields.get('nec_long', 0x7FFFFFFF)),
+        pack_sint32(lap_fields.get('swc_lat', 0x7FFFFFFF)),
+        pack_sint32(lap_fields.get('swc_long', 0x7FFFFFFF)),
     ])
 
     # 6. Session message
+    # NOTE: Field numbers verified against Garmin FIT SDK profile for message
+    # type 18 (SESSION). In particular, sport/sub_sport use fields 5/6 (not
+    # 25/26 which are first_lap_index/num_laps).
     session_def = [
         (253, 4, BT_UINT32),   # timestamp
         (2, 4, BT_UINT32),     # start_time
@@ -775,11 +858,30 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         (17, 1, BT_UINT8),     # max_heart_rate
         (254, 2, BT_UINT16),   # message_index
         (11, 2, BT_UINT16),    # total_calories
-        (25, 1, BT_ENUM),      # sport
-        (26, 1, BT_ENUM),      # sub_sport
-        (27, 2, BT_UINT16),    # first_lap_index
-        (28, 2, BT_UINT16),    # num_laps
-        (5, 1, BT_ENUM),       # trigger
+        (5, 1, BT_ENUM),       # sport — SESSION field 5
+        (6, 1, BT_ENUM),       # sub_sport — SESSION field 6
+        (25, 2, BT_UINT16),    # first_lap_index — SESSION field 25
+        (26, 2, BT_UINT16),    # num_laps — SESSION field 26
+        (28, 1, BT_ENUM),      # trigger — SESSION field 28
+        (38, 4, BT_SINT32),    # end_position_lat
+        (39, 4, BT_SINT32),    # end_position_long
+        (57, 1, BT_SINT8),     # avg_temperature — SESSION field 57
+        (58, 1, BT_SINT8),     # max_temperature — SESSION field 58
+        (150, 1, BT_SINT8),    # min_temperature
+        (181, 4, BT_FLOAT32),  # total_grit
+        (187, 4, BT_FLOAT32),  # avg_flow
+        (183, 2, BT_UINT16),   # jump_count
+        (139, 2, BT_UINT16),   # avg_vam (scale: 1000, m/s)
+        (124, 4, BT_UINT32),   # enhanced_avg_speed (scale: 1000)
+        (125, 4, BT_UINT32),   # enhanced_max_speed (scale: 1000)
+        (169, 2, BT_UINT16),   # enhanced_avg_respiration_rate (scale: 100)
+        (170, 2, BT_UINT16),   # enhanced_max_respiration_rate (scale: 100)
+        (180, 2, BT_UINT16),   # enhanced_min_respiration_rate (scale: 100)
+        (196, 2, BT_UINT16),   # metabolic_calories
+        (24, 1, BT_UINT8),     # total_training_effect (scale: 10)
+        (137, 1, BT_UINT8),    # total_anaerobic_training_effect (scale: 10)
+        (168, 4, BT_SINT32),   # training_load_peak (scale: 65536)
+        (110, 32, BT_STRING),  # sport_profile_name (32 bytes)
     ]
     enc.write_definition(MESG_SESSION, session_def)
     enc.write_data_message(MESG_SESSION, [
@@ -809,6 +911,25 @@ def encode_activity_file(file_id_fields, device_info_list, events,
         pack_uint16(session_fields.get('first_lap_index', 0)),
         pack_uint16(session_fields.get('num_laps', 1)),
         pack_enum(session_fields.get('trigger', 0)),        # activity_end
+        pack_sint32(session_fields.get('end_position_lat', 0x7FFFFFFF)),
+        pack_sint32(session_fields.get('end_position_long', 0x7FFFFFFF)),
+        pack_sint8(session_fields.get('avg_temperature', 0x7F)),
+        pack_sint8(session_fields.get('max_temperature', 0x7F)),
+        pack_sint8(session_fields.get('min_temperature', 0x7F)),
+        pack_float32(session_fields.get('total_grit', float('nan'))),
+        pack_float32(session_fields.get('avg_flow', float('nan'))),
+        pack_uint16(session_fields.get('jump_count', 0)),
+        pack_uint16(session_fields.get('avg_vam', 0)),
+        pack_uint32(session_fields.get('enhanced_avg_speed', 0)),
+        pack_uint32(session_fields.get('enhanced_max_speed', 0)),
+        pack_uint16(session_fields.get('enhanced_avg_respiration_rate', 0xFFFF)),
+        pack_uint16(session_fields.get('enhanced_max_respiration_rate', 0xFFFF)),
+        pack_uint16(session_fields.get('enhanced_min_respiration_rate', 0xFFFF)),
+        pack_uint16(session_fields.get('metabolic_calories', 0)),
+        pack_uint8(session_fields.get('total_training_effect', 0)),
+        pack_uint8(session_fields.get('total_anaerobic_training_effect', 0)),
+        pack_sint32(session_fields.get('training_load_peak', 0)),
+        pack_string(session_fields.get('sport_profile_name', ''), 32),
     ])
 
     # 7. Activity message

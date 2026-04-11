@@ -15,6 +15,7 @@ import argparse
 import bisect
 import csv
 import json
+import math
 import os
 import sys
 
@@ -32,12 +33,22 @@ from fit_binary import (
 def read_fit_records(fit_paths):
     """Read and merge record messages from one or more FIT files.
 
-    Returns a sorted list of record dicts with raw FIT timestamp values.
-    Also returns metadata (file_id, device_info) from the first file.
+    Returns:
+        all_records: sorted list of record dicts with raw FIT timestamp values
+        file_id: file ID metadata from the first file
+        device_infos_raw: raw device info bytes from the first file
+        all_jumps: sorted list of jump message dicts
+        session_meta: aggregated session-level metadata for proportional fields
     """
     all_records = []
+    all_jumps = []
     file_id = None
     device_infos_raw = []
+
+    # Session-level fields to aggregate across files
+    total_calories_sum = 0
+    metabolic_calories_sum = 0
+    first_session = None
 
     for path in sorted(fit_paths):
         stream = Stream.from_file(path)
@@ -55,6 +66,16 @@ def read_fit_records(fit_paths):
 
         records = messages.get('record_mesgs', [])
         all_records.extend(records)
+
+        jumps = messages.get('jump_mesgs', [])
+        all_jumps.extend(jumps)
+
+        # Aggregate session metadata
+        for sess in messages.get('session_mesgs', []):
+            total_calories_sum += sess.get('total_calories', 0) or 0
+            metabolic_calories_sum += sess.get('metabolic_calories', 0) or 0
+            if first_session is None:
+                first_session = sess
 
         # Capture metadata from first file
         if file_id is None:
@@ -75,7 +96,27 @@ def read_fit_records(fit_paths):
                     )
 
     all_records.sort(key=lambda r: r['timestamp'])
-    return all_records, file_id, device_infos_raw
+    all_jumps.sort(key=lambda j: j['timestamp'])
+
+    session_meta = {
+        'total_calories': total_calories_sum,
+        'metabolic_calories': metabolic_calories_sum,
+        'total_training_effect': 0,
+        'total_anaerobic_training_effect': 0,
+        'training_load_peak': 0,
+        'sport_profile_name': '',
+    }
+    if first_session:
+        session_meta['total_training_effect'] = (
+            first_session.get('total_training_effect', 0) or 0)
+        session_meta['total_anaerobic_training_effect'] = (
+            first_session.get('total_anaerobic_training_effect', 0) or 0)
+        session_meta['training_load_peak'] = (
+            first_session.get('training_load_peak', 0) or 0)
+        session_meta['sport_profile_name'] = (
+            first_session.get('sport_profile_name', '') or '')
+
+    return all_records, file_id, device_infos_raw, all_jumps, session_meta
 
 
 def rolling_average(values, window=5):
@@ -218,6 +259,16 @@ def detect_runs(records, min_run_speed=15.0, min_elevation_drop=100.0,
     return runs
 
 
+def compute_moving_time(records):
+    """Compute moving time: sum of inter-record intervals where speed > 0."""
+    moving = 0.0
+    for i in range(1, len(records)):
+        spd = records[i].get('enhanced_speed', records[i].get('speed', 0)) or 0
+        if spd > 0:
+            moving += records[i]['timestamp'] - records[i - 1]['timestamp']
+    return moving
+
+
 def compute_summary_stats(run_records):
     """Compute lap/session summary statistics for a run."""
     timestamps = [r['timestamp'] for r in run_records]
@@ -264,6 +315,10 @@ def compute_summary_stats(run_records):
     avg_speed_scaled = min(int(avg_speed * 1000), 65535)
     max_speed_scaled = min(int(max_speed * 1000), 65535)
 
+    # Enhanced speed (uint32, no clamping needed)
+    enhanced_avg_speed = int(avg_speed * 1000)
+    enhanced_max_speed = int(max_speed * 1000)
+
     # Heart rate
     avg_hr = int(sum(heart_rates) / len(heart_rates)) if heart_rates else 0xFF
     max_hr = max(heart_rates) if heart_rates else 0xFF
@@ -283,6 +338,35 @@ def compute_summary_stats(run_records):
     swc_lat = min(lats) if lats else 0x7FFFFFFF
     swc_lon = min(lons) if lons else 0x7FFFFFFF
 
+    # Temperature stats (excluding 0x7F / 127 invalid marker)
+    temps = [r.get('temperature', None) for r in run_records]
+    valid_temps = [t for t in temps if t is not None and t != 0x7F]
+    avg_temp = int(round(sum(valid_temps) / len(valid_temps))) if valid_temps else 0x7F
+    max_temp = max(valid_temps) if valid_temps else 0x7F
+    min_temp = min(valid_temps) if valid_temps else 0x7F
+
+    # Grit (sum) and flow (mean of non-zero)
+    grits = [r.get('grit', None) for r in run_records]
+    valid_grits = [g for g in grits if g is not None and not math.isnan(g)]
+    total_grit = sum(valid_grits) if valid_grits else 0.0
+
+    flows = [r.get('flow', None) for r in run_records]
+    valid_flows = [f for f in flows if f is not None and not math.isnan(f) and f > 0]
+    avg_flow = sum(valid_flows) / len(valid_flows) if valid_flows else 0.0
+
+    # VAM: total_ascent / elapsed_s (in m/s, encoded with scale 1000)
+    avg_vam_raw = 0
+    if elapsed > 0:
+        avg_vam_raw = int(total_ascent * 1000 / elapsed)
+
+    # Respiration rate stats (decoded as breaths/min float; encode with scale 100)
+    resps = [r.get('enhanced_respiration_rate', None) for r in run_records]
+    valid_resps = [v for v in resps if v is not None and v > 0
+                   and not (isinstance(v, float) and math.isnan(v))]
+    avg_resp = int(round(sum(valid_resps) / len(valid_resps) * 100)) if valid_resps else 0xFFFF
+    max_resp = int(round(max(valid_resps) * 100)) if valid_resps else 0xFFFF
+    min_resp = int(round(min(valid_resps) * 100)) if valid_resps else 0xFFFF
+
     return {
         'start_time': start_time,
         'timestamp': end_time,
@@ -293,6 +377,8 @@ def compute_summary_stats(run_records):
         'total_descent': int(total_descent),
         'avg_speed': avg_speed_scaled,
         'max_speed': max_speed_scaled,
+        'enhanced_avg_speed': enhanced_avg_speed,
+        'enhanced_max_speed': enhanced_max_speed,
         'avg_heart_rate': avg_hr,
         'max_heart_rate': max_hr,
         'start_position_lat': start_lat,
@@ -305,11 +391,25 @@ def compute_summary_stats(run_records):
         'swc_long': swc_lon,
         'sport': 2,       # cycling
         'sub_sport': 8,   # mountain
+        'avg_temperature': avg_temp,
+        'max_temperature': max_temp,
+        'min_temperature': min_temp,
+        'total_grit': total_grit,
+        'avg_flow': avg_flow,
+        'avg_vam': avg_vam_raw,
+        'enhanced_avg_respiration_rate': avg_resp,
+        'enhanced_max_respiration_rate': max_resp,
+        'enhanced_min_respiration_rate': min_resp,
     }
 
 
-def build_run_fit(run_records, file_id, device_infos_raw, stats):
+def build_run_fit(run_records, file_id, device_infos_raw, stats,
+                  session_meta=None, run_calories=0, run_metabolic_cal=0,
+                  jump_messages=None):
     """Build a FIT activity file for a single run."""
+    if session_meta is None:
+        session_meta = {}
+
     # Prepare record data for the encoder
     record_dicts = []
     for r in run_records:
@@ -328,10 +428,26 @@ def build_run_fit(run_records, file_id, device_infos_raw, stats):
         ealt = r.get('enhanced_altitude', r.get('altitude', 0)) or 0
         rec['enhanced_altitude'] = int((ealt + 500) * 5)
 
+        # Extended per-record fields
+        grit_val = r.get('grit', None)
+        rec['grit'] = grit_val if grit_val is not None else float('nan')
+        flow_val = r.get('flow', None)
+        rec['flow'] = flow_val if flow_val is not None else float('nan')
+
+        resp_val = r.get('enhanced_respiration_rate', None)
+        if resp_val is not None and resp_val > 0:
+            rec['enhanced_respiration_rate'] = int(resp_val * 100)
+        else:
+            rec['enhanced_respiration_rate'] = 0xFFFF
+
+        rec['field_61'] = r.get(61, 0xFFFF)
+        rec['field_66'] = r.get(66, 0xFFFF)
+
         record_dicts.append(rec)
 
     start_time = stats['start_time']
     end_time = stats['timestamp']
+    jump_count = len(jump_messages) if jump_messages else 0
 
     file_id_fields = {
         'manufacturer': file_id.get('manufacturer', 1) if file_id else 1,
@@ -349,15 +465,49 @@ def build_run_fit(run_records, file_id, device_infos_raw, stats):
     lap_fields['event'] = 9      # lap
     lap_fields['event_type'] = 1  # stop
     lap_fields['message_index'] = 0
+    lap_fields['total_calories'] = run_calories
+    lap_fields['jump_count'] = jump_count
 
     session_fields = dict(stats)
     session_fields['event'] = 9
     session_fields['event_type'] = 1
     session_fields['message_index'] = 0
-    session_fields['total_calories'] = 0
+    session_fields['total_calories'] = run_calories
     session_fields['first_lap_index'] = 0
     session_fields['num_laps'] = 1
     session_fields['trigger'] = 0  # activity_end
+    session_fields['jump_count'] = jump_count
+    session_fields['metabolic_calories'] = run_metabolic_cal
+
+    # Copied-as-is session fields (scale for encoding)
+    te = session_meta.get('total_training_effect', 0) or 0
+    session_fields['total_training_effect'] = int(round(te * 10))
+    tae = session_meta.get('total_anaerobic_training_effect', 0) or 0
+    session_fields['total_anaerobic_training_effect'] = int(round(tae * 10))
+    tlp = session_meta.get('training_load_peak', 0) or 0
+    session_fields['training_load_peak'] = int(round(tlp * 65536))
+    session_fields['sport_profile_name'] = (
+        session_meta.get('sport_profile_name', '') or '')
+
+    # Prepare jump messages for encoding (pre-scale values)
+    encoded_jumps = None
+    if jump_messages:
+        encoded_jumps = []
+        for jmp in jump_messages:
+            ej = {
+                'timestamp': jmp['timestamp'],
+                'position_lat': jmp.get('position_lat', 0x7FFFFFFF),
+                'position_long': jmp.get('position_long', 0x7FFFFFFF),
+                'hang_time': jmp.get('hang_time', float('nan')),
+                'height': jmp.get('height', float('nan')),
+                'score': jmp.get('score', float('nan')),
+                'distance': jmp.get('distance', float('nan')),
+            }
+            es = jmp.get('enhanced_speed', None)
+            ej['enhanced_speed'] = int(es * 1000) if es is not None else 0xFFFFFFFF
+            sp = jmp.get('speed', None)
+            ej['speed'] = int(sp * 1000) if sp is not None else 0xFFFF
+            encoded_jumps.append(ej)
 
     elapsed_s = end_time - start_time
     activity_fields = {
@@ -378,6 +528,7 @@ def build_run_fit(run_records, file_id, device_infos_raw, stats):
         lap_fields=lap_fields,
         session_fields=session_fields,
         activity_fields=activity_fields,
+        jump_messages=encoded_jumps,
     )
 
 
@@ -533,8 +684,11 @@ def main():
 
     # Read and merge FIT data
     print(f"Reading {len(args.fit_files)} FIT file(s)...")
-    records, file_id, device_infos_raw = read_fit_records(args.fit_files)
+    records, file_id, device_infos_raw, all_jumps, session_meta = \
+        read_fit_records(args.fit_files)
     print(f"  Total records: {len(records)}")
+    if all_jumps:
+        print(f"  Total jumps: {len(all_jumps)}")
 
     if not records:
         print("Error: no records found in FIT files", file=sys.stderr)
@@ -544,6 +698,9 @@ def main():
     t1 = fit_timestamp_to_datetime(records[-1]['timestamp'])
     print(f"  Time range: {t0.strftime('%Y-%m-%d %H:%M:%S')} to "
           f"{t1.strftime('%H:%M:%S')} UTC")
+
+    # Compute total session moving time for proportional calorie allocation
+    total_session_moving_time = compute_moving_time(records)
 
     # Detect runs
     print("\nDetecting downhill runs...")
@@ -571,9 +728,25 @@ def main():
 
         stats = compute_summary_stats(run_records)
 
-        ts_start = fit_timestamp_to_datetime(run_records[0]['timestamp'])
-        ts_end = fit_timestamp_to_datetime(run_records[-1]['timestamp'])
-        duration = run_records[-1]['timestamp'] - run_records[0]['timestamp']
+        # Proportional calorie allocation
+        run_moving_time = compute_moving_time(run_records)
+        if total_session_moving_time > 0:
+            ratio = run_moving_time / total_session_moving_time
+            run_calories = round(session_meta['total_calories'] * ratio)
+            run_metabolic_cal = round(session_meta['metabolic_calories'] * ratio)
+        else:
+            run_calories = 0
+            run_metabolic_cal = 0
+
+        # Assign jumps to this run by timestamp range
+        run_start_ts = run_records[0]['timestamp']
+        run_end_ts = run_records[-1]['timestamp']
+        run_jumps = [j for j in all_jumps
+                     if run_start_ts <= j['timestamp'] <= run_end_ts]
+
+        ts_start = fit_timestamp_to_datetime(run_start_ts)
+        ts_end = fit_timestamp_to_datetime(run_end_ts)
+        duration = run_end_ts - run_start_ts
         elevs = [r.get('enhanced_altitude', r.get('altitude', 0)) or 0
                  for r in run_records]
         max_speed_kmh = max(
@@ -588,17 +761,27 @@ def main():
               f"(drop: {max(elevs) - min(elevs):.0f}m)")
         print(f"    Max speed: {max_speed_kmh:.1f} km/h")
         print(f"    Records: {len(run_records)}")
+        if run_jumps:
+            print(f"    Jumps: {len(run_jumps)}")
+        if run_calories:
+            print(f"    Calories: {run_calories}")
 
         # Build and write FIT file
-        fit_data = build_run_fit(run_records, file_id, device_infos_raw, stats)
+        fit_data = build_run_fit(
+            run_records, file_id, device_infos_raw, stats,
+            session_meta=session_meta,
+            run_calories=run_calories,
+            run_metabolic_cal=run_metabolic_cal,
+            jump_messages=run_jumps,
+        )
         fit_path = os.path.join(args.output_dir, f"{base_name}-{run_num}.fit")
         with open(fit_path, 'wb') as f:
             f.write(fit_data)
         print(f"    Written: {fit_path}")
 
         # Track time windows for sensor slicing (UTC unix timestamps)
-        utc_start = run_records[0]['timestamp'] + FIT_EPOCH_OFFSET
-        utc_end = run_records[-1]['timestamp'] + FIT_EPOCH_OFFSET
+        utc_start = run_start_ts + FIT_EPOCH_OFFSET
+        utc_end = run_end_ts + FIT_EPOCH_OFFSET
         runs_time_windows.append((utc_start, utc_end))
 
     # Slice sensor data if provided

@@ -178,7 +178,7 @@ Optionally, the script correlates Goodnight suspension telemetry data (fork/shoc
 2. THE Lap and Session messages SHALL include `enhanced_avg_speed` and `enhanced_max_speed`, computed from per-record `enhanced_speed` values.
 3. THE Lap and Session messages SHALL include `total_grit`, computed as the sum of per-record `grit` values (excluding NaN/invalid markers).
 4. THE Lap and Session messages SHALL include `avg_flow`, computed as the mean of per-record `flow` values where `flow > 0`.
-5. THE Lap and Session messages SHALL include `avg_vam` (Vertical Ascent in Meters per hour), computed as `(total_ascent / total_elapsed_time_in_seconds) * 3600`.
+5. THE Lap and Session messages SHALL include `avg_vam`, computed as `total_ascent / total_elapsed_time_in_seconds` (m/s) and encoded with the FIT field's scale of 1000.
 6. THE Lap and Session messages SHALL include `enhanced_avg_respiration_rate` and `enhanced_max_respiration_rate`, computed from per-record `enhanced_respiration_rate` values (excluding invalid markers).
 7. THE Session message SHALL additionally include `enhanced_min_respiration_rate`, computed as the minimum of per-record `enhanced_respiration_rate` values (excluding invalid markers).
 8. THE Lap and Session messages SHALL include `end_position_lat` and `end_position_long`, set to the last valid position values in the run's records (excluding 0x7FFFFFFF invalid markers).
@@ -215,7 +215,7 @@ Optionally, the script correlates Goodnight suspension telemetry data (fork/shoc
 | `enhanced_max_speed` | Lap, Session | Recompute | max(record.enhanced_speed) |
 | `total_grit` | Lap, Session | Recompute | sum(record.grit) |
 | `avg_flow` | Lap, Session | Recompute | mean(record.flow) where flow > 0 |
-| `avg_vam` | Lap, Session | Recompute | (total_ascent / elapsed_s) × 3600 |
+| `avg_vam` | Lap, Session | Recompute | total_ascent / elapsed_s (m/s, FIT scale 1000) |
 | `enhanced_avg_respiration_rate` | Lap, Session | Recompute | mean(record.enhanced_respiration_rate) |
 | `enhanced_max_respiration_rate` | Lap, Session | Recompute | max(record.enhanced_respiration_rate) |
 | `enhanced_min_respiration_rate` | Session | Recompute | min(record.enhanced_respiration_rate) |

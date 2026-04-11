@@ -67,6 +67,25 @@ For each detected run, numbered sequentially:
 
 The base name is derived from the first input FIT filename. Sensor files are only written when `--sensor-json` is provided and data exists for the run's time window.
 
+#### Data fields in output FIT files
+
+Each per-run FIT file includes comprehensive data from the original session, preserved using the strategy best suited to each field type:
+
+**Passthrough (per-record):** `grit`, `flow`, `enhanced_respiration_rate`, and proprietary fields 61/66 are copied as-is from each source record. FIT invalid sentinel values are used when a field is absent from a source record.
+
+**Recomputed from records:** These summary fields are computed exactly from the per-record data within each run:
+- Temperature: `avg_temperature`, `max_temperature`, `min_temperature`
+- Speed: `enhanced_avg_speed`, `enhanced_max_speed`
+- Trail metrics: `total_grit` (sum), `avg_flow` (mean of non-zero), `avg_vam`
+- Respiration: `enhanced_avg_respiration_rate`, `enhanced_max_respiration_rate`, `enhanced_min_respiration_rate`
+- Position: `end_position_lat/long`, lap bounding box
+
+**Proportional by moving time:** `total_calories` and `metabolic_calories` are allocated proportionally based on each run's moving time (speed > 0) relative to the total session. The sum of per-run values may be less than the original session total, with the difference representing calories burned during lifts and transitions.
+
+**Copied as-is from original session:** `total_training_effect`, `total_anaerobic_training_effect`, `training_load_peak`, and `sport_profile_name` are copied unchanged. Training effect scores are nonlinear physiological metrics that cannot be meaningfully split across runs.
+
+**Jump events:** Garmin-detected jumps (with position, hang time, height, speed, and score) are sliced by timestamp into each run's output FIT file. The `jump_count` field in lap/session messages reflects the actual number of jumps in that run.
+
 #### How run detection works
 
 The algorithm classifies each GPS trackpoint by speed and elevation trend, then groups contiguous "fast descending" segments:
